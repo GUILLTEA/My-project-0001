@@ -1,0 +1,2971 @@
+
+# ============================================================
+# ELECTRICAL RESONANCE SIMULATOR V3.2
+# COMPLETE STANDALONE JUPYTER APPLICATION
+#
+# No previous versions required.
+#
+# Includes:
+# - Editable equipment characteristics
+# - Harmonic resonance scenarios
+# - Interactive cursor measurements
+# - Plotly animations
+# - Thermal and insulation screening
+# - Conceptual arc flash visualization
+# - IEEE 519-2022 harmonic screening
+# - Component tolerance analysis
+# - CSV export
+#
+# Educational engineering screening model.
+# Not a certified electrical safety assessment.
+# ============================================================
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import ipywidgets as widgets
+
+from IPython.display import display, clear_output
+from plotly.subplots import make_subplots
+
+# ============================================================
+# 1. GUI SETTINGS
+# ============================================================
+
+STYLE = {"description_width": "245px"}
+
+LAYOUT = widgets.Layout(width="480px")
+
+CONFIG = {
+    "displayModeBar": True,
+    "scrollZoom": True,
+    "displaylogo": False
+}
+
+def field(name, value):
+
+    return widgets.FloatText(
+        description=name,
+        value=value,
+        style=STYLE,
+        layout=LAYOUT
+    )
+
+def section(title, controls):
+
+    return widgets.VBox([
+        widgets.HTML(f"<h3>{title}</h3>"),
+        *controls
+    ])
+
+def show_graph(fig):
+
+    fig.show(config=CONFIG)
+
+def graph_style(fig, title, xlabel, ylabel):
+
+    fig.update_layout(
+        title=title,
+        template="plotly_dark",
+        height=460,
+        xaxis_title=xlabel,
+        yaxis_title=ylabel,
+        hovermode="x unified",
+        margin=dict(l=70, r=30, t=80, b=65),
+        legend=dict(orientation="h", y=1.12)
+    )
+
+    fig.update_xaxes(
+        showspikes=True,
+        spikemode="across",
+        spikesnap="cursor",
+        spikedash="dot",
+        spikecolor="white"
+    )
+
+    fig.update_yaxes(
+        showspikes=True,
+        spikemode="across",
+        spikedash="dot"
+    )
+
+    return fig
+
+# ============================================================
+# 2. ELECTRICAL SUPPLY
+# ============================================================
+
+voltage = field("System voltage (V)", 400)
+frequency = field("System frequency (Hz)", 60)
+
+utility_mva = field("Utility fault level (MVA)", 250)
+utility_xr = field("Utility X/R ratio", 10)
+
+# ============================================================
+# 3. TRANSFORMER
+# ============================================================
+
+transformer_kva = field("Transformer capacity (kVA)", 500)
+
+transformer_z = field("Transformer impedance (%)", 6)
+
+transformer_xr = field("Transformer X/R ratio", 10)
+
+# ============================================================
+# 4. CABLE
+# ============================================================
+
+cable_length = field("Cable length (m)", 50)
+
+cable_r = field("Cable resistance (ohm/km)", 0.0754)
+
+cable_x = field("Cable reactance (ohm/km)", 0.08)
+
+cable_parallel = field("Parallel cables per phase", 2)
+
+# ============================================================
+# 5. MOTOR
+# ============================================================
+
+motor_on = widgets.Checkbox(
+    value=True,
+    description="Motor connected"
+)
+
+motor_kw = field("Motor rated power (kW)", 75)
+
+motor_pf = field("Motor power factor", 0.85)
+
+motor_eff = field("Motor efficiency (%)", 94)
+
+motor_loading = field("Motor loading (%)", 100)
+
+motor_r = field("Motor harmonic R (ohm)", 0.10)
+
+motor_x = field("Motor harmonic X (ohm)", 0.30)
+
+# ============================================================
+# 6. VFD
+# ============================================================
+
+vfd_on = widgets.Checkbox(
+    value=True,
+    description="VFD connected"
+)
+
+vfd_kw = field("VFD rated power (kW)", 55)
+
+vfd_eff = field("VFD efficiency (%)", 97)
+
+vfd_pf = field("VFD displacement PF", 0.98)
+
+vfd_loading = field("VFD loading (%)", 100)
+
+# All harmonic orders from H2 through H50.
+
+H = np.arange(2, 51)
+
+default_harmonics = {
+    5: 20,
+    7: 12,
+    11: 7,
+    13: 5,
+    17: 3,
+    19: 2
+}
+
+def default_spectrum():
+
+    return "\n".join(
+        f"{h},{default_harmonics.get(h, 0)},0"
+        for h in H
+    )
+
+harmonic_data = widgets.Textarea(
+    value=default_spectrum(),
+    description="Harmonic spectrum",
+    style=STYLE,
+    layout=widgets.Layout(
+        width="650px",
+        height="280px"
+    )
+)
+
+# Format:
+# Harmonic order, RMS current in A, phase angle in degrees
+
+def read_harmonics():
+
+    currents = np.zeros(len(H))
+    angles = np.zeros(len(H))
+
+    used = set()
+
+    for line in harmonic_data.value.splitlines():
+
+        if not line.strip():
+            continue
+
+        parts = line.split(",")
+
+        if len(parts) != 3:
+            raise ValueError(
+                "Harmonic rows must contain: order,current,angle"
+            )
+
+        h = int(parts[0])
+        current = float(parts[1])
+        angle = float(parts[2])
+
+        if h < 2 or h > 50:
+            raise ValueError(
+                "Harmonic order must be between 2 and 50."
+            )
+
+        if h in used:
+            raise ValueError(
+                f"Duplicate harmonic order H{h}."
+            )
+
+        if not np.isfinite(current) or current < 0:
+            raise ValueError(
+                "Invalid harmonic current."
+            )
+
+        if not np.isfinite(angle):
+            raise ValueError(
+                "Invalid harmonic phase angle."
+            )
+
+        used.add(h)
+
+        currents[h-2] = current
+        angles[h-2] = np.deg2rad(angle)
+
+    return currents, angles
+
+# ============================================================
+# 7. CAPACITOR BANK
+# ============================================================
+
+bank_on = widgets.Checkbox(
+    value=True,
+    description="Capacitor bank connected"
+)
+
+bank_kvar = field("Net capacitor bank (kVAR)", 100)
+
+bank_voltage = field("Capacitor rated voltage (V)", 480)
+
+detuning = field("Detuning reactor (%)", 7)
+
+bank_steps = field("Total capacitor steps", 4)
+
+active_steps = field("Connected capacitor steps", 4)
+
+bank_r = field("Full-bank equivalent ESR (ohm)", 0.015)
+
+# ============================================================
+# 8. THERMAL AND INSULATION MODEL
+# ============================================================
+
+ambient = field("Ambient temperature (C)", 40)
+
+thermal_r = field("Thermal resistance (K/W)", 0.08)
+
+thermal_c = field("Thermal capacity (J/K)", 5000)
+
+thermal_minutes = field("Thermal duration (minutes)", 60)
+
+temperature_limit = field("Temperature limit (C)", 85)
+
+initial_stress = field("Initial normalized stress", 0.45)
+
+initial_health = field("Initial normalized withstand", 1.0)
+
+deterioration = field("Assumed deterioration (%)", 60)
+
+# ============================================================
+# 9. UNCERTAINTY
+# ============================================================
+
+source_tol = field("Source inductance tolerance (%)", 10)
+
+capacitor_tol = field("Capacitance tolerance (%)", 5)
+
+reactor_tol = field("Reactor tolerance (%)", 5)
+
+# ============================================================
+# 10. IEEE ASSESSMENT INPUTS
+# ============================================================
+
+pcc_confirmed = widgets.Checkbox(
+    value=False,
+    description="Modeled bus is actual PCC",
+    indent=False
+)
+
+demand_current = field("Maximum demand IL (A)", 250)
+
+use_model_isc = widgets.Checkbox(
+    value=True,
+    description="Use modeled source fault current",
+    indent=False
+)
+
+actual_isc = field("Verified PCC fault current (kA)", 10.5)
+
+# ============================================================
+# 11. ANIMATION SETTINGS
+# ============================================================
+
+animation_speed = widgets.IntSlider(
+    value=100,
+    min=30,
+    max=300,
+    step=10,
+    description="Frame delay (ms)",
+    style=STYLE,
+    layout=LAYOUT
+)
+
+# ============================================================
+# 12. SCENARIO SELECTION
+# ============================================================
+
+scenario = widgets.Dropdown(
+    options=[
+        ("1 - Baseline without capacitor bank", "baseline"),
+        ("2 - Conventional 100 kVAR bank", "conventional"),
+        ("3 - Fifth harmonic resonance example", "fifth"),
+        ("4 - Seventh harmonic resonance example", "seventh"),
+        ("5 - 3% detuning comparison", "incorrect"),
+        ("6 - 7% detuned capacitor bank", "detuned"),
+        ("7 - Custom equipment characteristics", "custom")
+    ],
+    value="detuned",
+    description="Simulation scenario",
+    style=STYLE,
+    layout=widgets.Layout(width="750px")
+)
+
+scenario_description = widgets.HTML()
+
+# ============================================================
+# 13. BUTTONS AND OUTPUT
+# All buttons are defined before callback registration.
+# ============================================================
+
+load_button = widgets.Button(
+    description="LOAD SCENARIO",
+    button_style="warning",
+    icon="folder-open",
+    layout=widgets.Layout(width="200px")
+)
+
+run_button = widgets.Button(
+    description="RUN SIMULATION",
+    button_style="success",
+    icon="play",
+    layout=widgets.Layout(width="220px", height="42px")
+)
+
+arc_button = widgets.Button(
+    description="ANIMATE ARC EVENT",
+    button_style="warning",
+    icon="film",
+    layout=widgets.Layout(width="220px", height="42px")
+)
+
+export_button = widgets.Button(
+    description="EXPORT CSV",
+    button_style="info",
+    icon="download",
+    layout=widgets.Layout(width="180px", height="42px")
+)
+
+output = widgets.Output()
+arc_output = widgets.Output()
+export_output = widgets.Output()
+
+last_results = {}
+last_harmonics = None
+last_scan = None
+last_ieee = None
+last_event = None
+
+# ============================================================
+# 14. INPUT VALIDATION
+# ============================================================
+
+def validate():
+
+    positive = [
+        voltage, frequency, utility_mva,
+        transformer_kva, transformer_z,
+        cable_parallel, bank_steps,
+        bank_r, bank_voltage,
+        motor_r, thermal_r, thermal_c,
+        thermal_minutes, initial_health,
+        demand_current
+    ]
+
+    if not use_model_isc.value:
+        positive.append(actual_isc)
+
+    for item in positive:
+
+        if not np.isfinite(item.value) or item.value <= 0:
+
+            raise ValueError(
+                item.description + " must be positive."
+            )
+
+    nonnegative = [
+        utility_xr, transformer_xr,
+        cable_length, cable_r, cable_x,
+        motor_kw, motor_x, vfd_kw,
+        bank_kvar, initial_stress
+    ]
+
+    for item in nonnegative:
+
+        if not np.isfinite(item.value) or item.value < 0:
+
+            raise ValueError(
+                item.description + " cannot be negative."
+            )
+
+    for item in [ambient, temperature_limit]:
+
+        if not np.isfinite(item.value):
+            raise ValueError("Invalid temperature.")
+
+    for item in [motor_eff, vfd_eff]:
+
+        if not 0 < item.value <= 100:
+            raise ValueError("Invalid efficiency.")
+
+    for item in [motor_pf, vfd_pf]:
+
+        if not 0 < item.value <= 1:
+            raise ValueError("Invalid power factor.")
+
+    for item in [
+        motor_loading, vfd_loading, deterioration
+    ]:
+
+        if not 0 <= item.value <= 100:
+
+            raise ValueError(
+                item.description + " must be 0 to 100%."
+            )
+
+    if not 0 <= detuning.value < 100:
+        raise ValueError("Invalid detuning percentage.")
+
+    if not 0 <= active_steps.value <= bank_steps.value:
+        raise ValueError("Invalid capacitor step selection.")
+
+    for item in [
+        bank_steps, active_steps, cable_parallel
+    ]:
+
+        if not float(item.value).is_integer():
+            raise ValueError("Step counts must be integers.")
+
+    for item in [
+        source_tol, capacitor_tol, reactor_tol
+    ]:
+
+        if not 0 <= item.value < 100:
+            raise ValueError("Invalid component tolerance.")
+
+# ============================================================
+# 15. SOURCE IMPEDANCE
+# ============================================================
+
+def split_z(z, xr):
+
+    r = z / np.sqrt(1 + xr**2)
+
+    return r, r*xr
+
+def source_impedance():
+
+    V = voltage.value
+
+    Zu = V**2 / (utility_mva.value * 1e6)
+
+    Zt = (
+        V**2 /
+        (transformer_kva.value * 1000) *
+        transformer_z.value / 100
+    )
+
+    Ru, Xu = split_z(Zu, utility_xr.value)
+
+    Rt, Xt = split_z(Zt, transformer_xr.value)
+
+    length = cable_length.value / 1000
+
+    Rc = (
+        cable_r.value * length /
+        cable_parallel.value
+    )
+
+    Xc = (
+        cable_x.value * length /
+        cable_parallel.value
+    )
+
+    return Ru + Rt + Rc, Xu + Xt + Xc
+
+# ============================================================
+# 16. LOAD PREDEFINED SCENARIOS
+# ============================================================
+
+def load_scenario(button=None):
+
+    selected = scenario.value
+
+    if selected == "custom":
+
+        scenario_description.value = (
+            "<b>Custom mode:</b> Enter your equipment data."
+        )
+
+        return
+
+    voltage.value = 400
+    frequency.value = 60
+
+    utility_mva.value = 250
+    utility_xr.value = 10
+
+    transformer_kva.value = 500
+    transformer_z.value = 6
+    transformer_xr.value = 10
+
+    cable_length.value = 50
+    cable_r.value = 0.0754
+    cable_x.value = 0.08
+    cable_parallel.value = 2
+
+    motor_on.value = True
+    motor_kw.value = 75
+    motor_pf.value = 0.85
+    motor_eff.value = 94
+    motor_loading.value = 100
+    motor_r.value = 0.10
+    motor_x.value = 0.30
+
+    vfd_on.value = True
+    vfd_kw.value = 55
+    vfd_eff.value = 97
+    vfd_pf.value = 0.98
+    vfd_loading.value = 100
+
+    harmonic_data.value = default_spectrum()
+
+    bank_on.value = True
+    bank_steps.value = 4
+    active_steps.value = 4
+    bank_voltage.value = 480
+    bank_r.value = 0.015
+
+    # Reset sample insulation assumptions.
+    initial_stress.value = 0.45
+    initial_health.value = 1
+    deterioration.value = 60
+
+    # Automatically estimate sample bank capacity
+    # for cancellation of harmonic susceptance.
+    # This is a software demonstration, not a design.
+
+    Rs, Xs = source_impedance()
+
+    def resonance_bank(h):
+
+        Y = 1 / (Rs + 1j*h*Xs)
+
+        if motor_on.value:
+
+            Y += 1 / (
+                motor_r.value + 1j*h*motor_x.value
+            )
+
+        B = -Y.imag
+        R = bank_r.value
+
+        discriminant = 1 - 4*B**2*R**2
+
+        if B <= 0 or discriminant < 0:
+
+            raise ValueError(
+                "Exact susceptance cancellation "
+                "not available for these parameters."
+            )
+
+        Xbranch = (
+            1 + np.sqrt(discriminant)
+        ) / (2*B)
+
+        Xcapacitor = h*Xbranch
+
+        return (
+            voltage.value**2 /
+            (1000*Xcapacitor)
+        )
+
+    presets = {
+        "baseline": (0, 0),
+        "conventional": (100, 0),
+        "fifth": (resonance_bank(5), 0),
+        "seventh": (resonance_bank(7), 0),
+        "incorrect": (100, 3),
+        "detuned": (100, 7)
+    }
+
+    q, p = presets[selected]
+
+    bank_kvar.value = round(q, 3)
+    detuning.value = p
+
+    if selected == "baseline":
+        bank_on.value = False
+
+    scenario_description.value = f"""
+    <b>Scenario loaded.</b><br>
+    Bank capacity: {q:.3f} kVAR<br>
+    Detuning: {p:.2f}%<br>
+    Click RUN SIMULATION.<br>
+    <i>Illustrative software scenario only.</i>
+    """
+
+# ============================================================
+# 17. IEEE 519-2022 LIMITS
+# ============================================================
+
+def ieee_voltage_limits(V):
+
+    if V <= 1000:
+        return 5.0, 8.0
+
+    if V <= 69000:
+        return 3.0, 5.0
+
+    if V <= 161000:
+        return 1.5, 2.5
+
+    return 1.0, 1.5
+
+def ieee_current_limits(ratio):
+
+    # Supported voltage range: 120 V to 69 kV.
+    # Conservative treatment of shared boundaries.
+
+    if ratio <= 20:
+        return [4, 2, 1.5, 0.6, 0.3, 5]
+
+    if ratio <= 50:
+        return [7, 3.5, 2.5, 1, 0.5, 8]
+
+    if ratio <= 100:
+        return [10, 4.5, 4, 1.5, 0.7, 12]
+
+    if ratio <= 1000:
+        return [12, 5.5, 5, 2, 1, 15]
+
+    return [15, 7, 6, 2.5, 1.4, 20]
+
+def harmonic_current_limit(h, limits):
+
+    if h < 11:
+        limit = limits[0]
+
+    elif h < 17:
+        limit = limits[1]
+
+    elif h < 23:
+        limit = limits[2]
+
+    elif h < 35:
+        limit = limits[3]
+
+    else:
+        limit = limits[4]
+
+    if h % 2 == 0 and h <= 6:
+        limit *= 0.5
+
+    return limit
+
+def status(value, limit):
+
+    if not np.isfinite(value):
+        return "NOT ASSESSED"
+
+    if not np.isfinite(limit):
+        return "NOT ASSESSED"
+
+    return "PASS" if value <= limit else "FAIL"
+
+# ============================================================
+# 18. IEEE ASSESSMENT ENGINE
+# ============================================================
+
+def ieee_assessment(V, Vh, Ipcc, Isc):
+
+    IL = demand_current.value
+
+    if not use_model_isc.value:
+        Isc = actual_isc.value * 1000
+
+    ratio = Isc / IL
+
+    Vph = V / np.sqrt(3)
+
+    Vpercent = 100 * Vh / Vph
+
+    Ipercent = 100 * Ipcc / IL
+
+    THDv = np.linalg.norm(Vpercent)
+
+    TDD = np.linalg.norm(Ipercent)
+
+    vl, thdl = ieee_voltage_limits(V)
+
+    supported = 120 <= V <= 69000
+
+    limits = (
+        ieee_current_limits(ratio)
+        if supported else [np.nan]*6
+    )
+
+    ilimits = np.array([
+        harmonic_current_limit(h, limits)
+        for h in H
+    ])
+
+    rows = []
+
+    def add(parameter, value, limit):
+
+        rows.append({
+            "Standard": "IEEE 519-2022",
+            "Parameter": parameter,
+            "Calculated (%)": value,
+            "Limit (%)": limit,
+            "Status": status(value, limit)
+        })
+
+    add("Voltage THD", THDv, thdl)
+
+    add("Current TDD", TDD, limits[5])
+
+    for h, value in zip(H, Vpercent):
+
+        add(f"H{h} voltage", value, vl)
+
+    for h, value, limit in zip(H, Ipercent, ilimits):
+
+        add(f"H{h} PCC current", value, limit)
+
+    for standard, parameter in [
+
+        ("IEEE 18", "Power capacitor requirements"),
+        ("IEEE 1531", "Harmonic filter design"),
+        ("IEEE 43", "Motor insulation resistance"),
+        ("IEEE 1584-2018", "Arc flash incident energy")
+
+    ]:
+
+        rows.append({
+            "Standard": standard,
+            "Parameter": parameter,
+            "Calculated (%)": np.nan,
+            "Limit (%)": np.nan,
+            "Status": "NOT ASSESSED"
+        })
+
+    df = pd.DataFrame(rows)
+
+    return {
+        "table": df,
+        "ratio": ratio,
+        "Isc": Isc,
+        "IL": IL,
+        "THDv": THDv,
+        "TDD": TDD,
+        "Vpercent": Vpercent,
+        "Ipercent": Ipercent,
+        "Vlimit": vl,
+        "THDlimit": thdl,
+        "TDDlimit": limits[5],
+        "Ilimits": ilimits
+    }
+
+# ============================================================
+# 19. ANIMATION FUNCTIONS
+# ============================================================
+
+def add_animation(fig, frames):
+
+    fig.frames = frames
+
+    fig.update_layout(
+
+        updatemenus=[dict(
+
+            type="buttons",
+            direction="left",
+            x=0.05,
+            y=-0.24,
+
+            buttons=[
+
+                dict(
+                    label="Play",
+                    method="animate",
+                    args=[
+                        None,
+                        dict(
+                            frame=dict(
+                                duration=animation_speed.value,
+                                redraw=True
+                            ),
+                            transition=dict(duration=0),
+                            fromcurrent=True,
+                            mode="immediate"
+                        )
+                    ]
+                ),
+
+                dict(
+                    label="Pause",
+                    method="animate",
+                    args=[
+                        [None],
+                        dict(
+                            frame=dict(duration=0),
+                            transition=dict(duration=0),
+                            mode="immediate"
+                        )
+                    ]
+                ),
+
+                dict(
+                    label="Restart",
+                    method="animate",
+                    args=[
+                        [frames[0].name],
+                        dict(
+                            frame=dict(
+                                duration=0,
+                                redraw=True
+                            ),
+                            transition=dict(duration=0),
+                            mode="immediate"
+                        )
+                    ]
+                )
+            ]
+        )],
+
+        sliders=[dict(
+
+            active=0,
+            x=0.05,
+            len=0.9,
+            y=-0.07,
+            currentvalue=dict(prefix="Position: "),
+
+            steps=[
+
+                dict(
+                    label=frame.name,
+                    method="animate",
+                    args=[
+                        [frame.name],
+                        dict(
+                            frame=dict(
+                                duration=0,
+                                redraw=True
+                            ),
+                            transition=dict(duration=0),
+                            mode="immediate"
+                        )
+                    ]
+                )
+
+                for frame in frames
+            ]
+        )],
+
+        margin=dict(l=70, r=30, t=80, b=160)
+    )
+
+    return fig
+
+def animated_curve(
+    x, y, title, xlabel, ylabel,
+    color="#00d4ff",
+    reference=None,
+    reference_name="Reference",
+    threshold=None,
+    crossing=None
+):
+
+    fig = go.Figure()
+
+    if reference is not None:
+
+        fig.add_trace(go.Scatter(
+            x=x,
+            y=reference,
+            name=reference_name,
+            line=dict(color="gray", dash="dash")
+        ))
+
+    fig.add_trace(go.Scatter(
+        x=x,
+        y=y,
+        name=ylabel,
+        line=dict(color=color, width=2.5),
+        hovertemplate=(
+            "X: %{x:.4f}<br>"
+            "Value: %{y:.4f}<extra></extra>"
+        )
+    ))
+
+    if threshold is not None:
+
+        fig.add_hline(
+            y=threshold,
+            line_dash="dash",
+            line_color="red",
+            annotation_text="Threshold"
+        )
+
+    if crossing is not None:
+
+        fig.add_trace(go.Scatter(
+            x=[x[crossing]],
+            y=[y[crossing]],
+            mode="markers",
+            marker=dict(
+                color="red",
+                size=15,
+                symbol="x"
+            ),
+            name="Illustrative breaking point"
+        ))
+
+        fig.add_vline(
+            x=x[crossing],
+            line_color="red",
+            line_dash="dash"
+        )
+
+    cursor_index = len(fig.data)
+
+    fig.add_trace(go.Scatter(
+        x=[x[0]],
+        y=[y[0]],
+        mode="markers",
+        marker=dict(color="yellow", size=12),
+        name="Animated cursor"
+    ))
+
+    indices = np.unique(
+        np.linspace(
+            0, len(x)-1, 80, dtype=int
+        )
+    )
+
+    frames = [
+
+        go.Frame(
+            name=f"{x[i]:.3f}",
+            traces=[cursor_index],
+            data=[go.Scatter(
+                x=[x[i]],
+                y=[y[i]]
+            )]
+        )
+
+        for i in indices
+    ]
+
+    graph_style(
+        fig, title, xlabel, ylabel
+    )
+
+    fig.update_xaxes(
+        range=[float(x[0]), float(x[-1])]
+    )
+
+    add_animation(fig, frames)
+
+    show_graph(fig)
+
+# ============================================================
+# 20. MAIN SIMULATION ENGINE
+# ============================================================
+
+def simulate(button=None):
+
+    global last_results
+    global last_harmonics
+    global last_scan
+    global last_ieee
+    global last_event
+
+    last_results = {}
+    last_harmonics = None
+    last_scan = None
+    last_ieee = None
+    last_event = None
+
+    with arc_output:
+        clear_output()
+
+    with output:
+
+        clear_output(wait=True)
+
+        try:
+
+            validate()
+
+            V = voltage.value
+            f = frequency.value
+            w = 2*np.pi*f
+            Vph = V/np.sqrt(3)
+
+            Rs, Xs = source_impedance()
+
+            Ls = Xs/w
+
+            # --------------------------------------------
+            # Motor and VFD fundamental power
+            # --------------------------------------------
+
+            Pm = (
+                motor_kw.value *
+                motor_loading.value/100 /
+                (motor_eff.value/100)
+                if motor_on.value else 0
+            )
+
+            Qm = Pm*np.tan(
+                np.arccos(motor_pf.value)
+            )
+
+            Pv = (
+                vfd_kw.value *
+                vfd_loading.value/100 /
+                (vfd_eff.value/100)
+                if vfd_on.value else 0
+            )
+
+            Qv = Pv*np.tan(
+                np.arccos(vfd_pf.value)
+            )
+
+            # --------------------------------------------
+            # Capacitor bank
+            # --------------------------------------------
+
+            fraction = (
+                active_steps.value/bank_steps.value
+                if bank_on.value else 0
+            )
+
+            Qbank = bank_kvar.value*fraction
+
+            connected = Qbank > 0
+
+            p = detuning.value/100
+
+            Rb = (
+                bank_r.value/fraction
+                if connected else bank_r.value
+            )
+
+            Xc = 0
+            Xl = 0
+            C = 0
+            Ld = 0
+
+            if connected:
+
+                Xc = V**2 / (
+                    Qbank*1000*(1-p)
+                )
+
+                Xl = p*Xc
+
+                C = 1/(w*Xc)
+
+                Ld = Xl/w
+
+            # --------------------------------------------
+            # Network impedance
+            # --------------------------------------------
+
+            def impedance(h, include_bank=True):
+
+                h = np.asarray(h, dtype=float)
+
+                Zs = Rs + 1j*h*Xs
+
+                Y = 1/Zs
+
+                if motor_on.value:
+
+                    Zm = (
+                        motor_r.value +
+                        1j*h*motor_x.value
+                    )
+
+                    Y = Y + 1/Zm
+
+                if connected and include_bank:
+
+                    Zb = (
+                        Rb +
+                        1j*(h*Xl-Xc/h)
+                    )
+
+                    Y = Y + 1/Zb
+
+                return 1/Y
+
+            # --------------------------------------------
+            # Frequency scan
+            # --------------------------------------------
+
+            scan_f = np.linspace(
+                f*0.5, f*50, 12000
+            )
+
+            Zscan = np.abs(
+                impedance(scan_f/f)
+            )
+
+            Zbase = np.abs(
+                impedance(
+                    scan_f/f,
+                    include_bank=False
+                )
+            )
+
+            peaks = np.where(
+                (Zscan[1:-1] > Zscan[:-2]) &
+                (Zscan[1:-1] > Zscan[2:])
+            )[0]+1
+
+            # --------------------------------------------
+            # Harmonic current injection
+            # --------------------------------------------
+
+            Ih, angles = read_harmonics()
+
+            Ih *= vfd_loading.value/100
+
+            if not vfd_on.value:
+                Ih[:] = 0
+
+            Iinj = Ih*np.exp(1j*angles)
+
+            Zh = impedance(H)
+
+            Vhc = Iinj*Zh
+
+            Vh = np.abs(Vhc)
+
+            Vh_base = np.abs(
+                Iinj*impedance(
+                    H,
+                    include_bank=False
+                )
+            )
+
+            # Upstream source branch harmonic current.
+
+            Ipcc = np.abs(
+                Vhc/(Rs+1j*H*Xs)
+            )
+
+            THDv = (
+                100*np.linalg.norm(Vh)/Vph
+            )
+
+            Ivfd1 = (
+                Pv*1000 /
+                (
+                    np.sqrt(3)*V*vfd_pf.value
+                )
+            )
+
+            THDi = (
+                100*np.linalg.norm(Ih)/Ivfd1
+                if Ivfd1 > 0 else np.nan
+            )
+
+            # --------------------------------------------
+            # Capacitor current and voltage
+            # --------------------------------------------
+
+            Icap1 = 0j
+
+            Icap_h = np.zeros(
+                len(H), dtype=complex
+            )
+
+            Vcap1 = 0
+
+            Vcap_h = np.zeros(len(H))
+
+            Pbank = 0
+            Qactual = 0
+
+            if connected:
+
+                Zbank1 = (
+                    Rb+1j*(Xl-Xc)
+                )
+
+                Icap1 = Vph/Zbank1
+
+                Zbank_h = (
+                    Rb+1j*(H*Xl-Xc/H)
+                )
+
+                Icap_h = Vhc/Zbank_h
+
+                Vcap1 = abs(Icap1)*Xc
+
+                Vcap_h = (
+                    np.abs(Icap_h)*Xc/H
+                )
+
+                Sbank = (
+                    3*Vph*np.conj(Icap1)/1000
+                )
+
+                Pbank = Sbank.real
+
+                Qactual = -Sbank.imag
+
+            Icap_rms = np.sqrt(
+                abs(Icap1)**2 +
+                np.sum(np.abs(Icap_h)**2)
+            )
+
+            Vcap_rms = np.sqrt(
+                Vcap1**2 +
+                np.sum(Vcap_h**2)
+            )
+
+            # --------------------------------------------
+            # Fundamental power balance
+            # --------------------------------------------
+
+            Ptotal = Pm+Pv+Pbank
+
+            Qtotal = Qm+Qv-Qactual
+
+            Stotal = np.hypot(Ptotal, Qtotal)
+
+            PF = (
+                Ptotal/Stotal
+                if Stotal else np.nan
+            )
+
+            Isc = Vph/abs(Rs+1j*Xs)
+
+            # --------------------------------------------
+            # Voltage and current waveform
+            # --------------------------------------------
+
+            t = np.linspace(
+                0, 2/f, 4000
+            )
+
+            normal_wave = (
+                np.sqrt(2)*Vph*np.sin(w*t)
+            )
+
+            voltage_wave = normal_wave.copy()
+
+            capacitor_wave = (
+                np.sqrt(2)*abs(Icap1) *
+                np.sin(
+                    w*t+np.angle(Icap1)
+                )
+            )
+
+            for h, vh, ic in zip(
+                H, Vhc, Icap_h
+            ):
+
+                voltage_wave += (
+                    np.sqrt(2)*abs(vh) *
+                    np.sin(
+                        h*w*t+np.angle(vh)
+                    )
+                )
+
+                capacitor_wave += (
+                    np.sqrt(2)*abs(ic) *
+                    np.sin(
+                        h*w*t+np.angle(ic)
+                    )
+                )
+
+            Vpeak = np.max(
+                np.abs(voltage_wave)
+            )
+
+            # --------------------------------------------
+            # Thermal response
+            # --------------------------------------------
+
+            Ploss = Icap_rms**2*Rb
+
+            tt = np.linspace(
+                0,
+                thermal_minutes.value*60,
+                1000
+            )
+
+            temperature = (
+                ambient.value +
+                Ploss*thermal_r.value *
+                (
+                    1-np.exp(
+                        -tt/(
+                            thermal_r.value *
+                            thermal_c.value
+                        )
+                    )
+                )
+            )
+
+            # --------------------------------------------
+            # Illustrative insulation assessment
+            # --------------------------------------------
+
+            u = np.linspace(0, 1, 1000)
+
+            stress_value = (
+                initial_stress.value *
+                Vpeak/(np.sqrt(2)*Vph)
+            )
+
+            stress = np.full_like(
+                u, stress_value
+            )
+
+            withstand = (
+                initial_health.value *
+                (
+                    1-deterioration.value/100*u
+                )
+            )
+
+            crossing = np.flatnonzero(
+                stress >= withstand
+            )
+
+            break_index = (
+                crossing[0]
+                if crossing.size else None
+            )
+
+            break_percent = (
+                u[break_index]*100
+                if break_index is not None
+                else np.nan
+            )
+
+            # --------------------------------------------
+            # Resonance tolerance analysis
+            # --------------------------------------------
+
+            fr = np.nan
+            ft = np.nan
+            fr_min = np.nan
+            fr_max = np.nan
+
+            if connected and Ls+Ld > 0:
+
+                fr = 1/(
+                    2*np.pi *
+                    np.sqrt((Ls+Ld)*C)
+                )
+
+                if Ld > 0:
+
+                    ft = 1/(
+                        2*np.pi*np.sqrt(Ld*C)
+                    )
+
+                a = source_tol.value/100
+                b = capacitor_tol.value/100
+                c = reactor_tol.value/100
+
+                Lmax = (
+                    Ls*(1+a)+Ld*(1+c)
+                )
+
+                Lmin = (
+                    Ls*(1-a)+Ld*(1-c)
+                )
+
+                fr_min = 1/(
+                    2*np.pi *
+                    np.sqrt(Lmax*C*(1+b))
+                )
+
+                fr_max = 1/(
+                    2*np.pi *
+                    np.sqrt(Lmin*C*(1-b))
+                )
+
+            # --------------------------------------------
+            # IEEE assessment
+            # --------------------------------------------
+
+            ieee = ieee_assessment(
+                V, Vh, Ipcc, Isc
+            )
+
+            last_ieee = ieee["table"].copy()
+
+            checks = last_ieee[
+                last_ieee["Standard"] ==
+                "IEEE 519-2022"
+            ]
+
+            failed = int(
+                (checks["Status"]=="FAIL").sum()
+            )
+
+            passed = int(
+                (checks["Status"]=="PASS").sum()
+            )
+
+            unknown = int(
+                (
+                    checks["Status"] ==
+                    "NOT ASSESSED"
+                ).sum()
+            )
+
+            if failed:
+
+                overall = "SIMULATED LIMITS EXCEEDED"
+                color = "#f87171"
+
+            elif unknown:
+
+                overall = "INCOMPLETE SCREENING"
+                color = "#fbbf24"
+
+            else:
+
+                overall = "MODELED VALUES WITHIN LIMITS"
+                color = "#4ade80"
+
+            # --------------------------------------------
+            # Results
+            # --------------------------------------------
+
+            last_results = {
+
+                "System voltage (V)": V,
+                "Frequency (Hz)": f,
+
+                "Motor power (kW)": Pm,
+                "Motor reactive power (kVAR)": Qm,
+
+                "VFD power (kW)": Pv,
+                "VFD reactive power (kVAR)": Qv,
+
+                "Net active power (kW)": Ptotal,
+                "Net reactive power (kVAR)": Qtotal,
+                "Apparent power (kVA)": Stotal,
+
+                "Displacement PF": PF,
+
+                "Nominal bank (kVAR)": Qbank,
+                "Calculated bank (kVAR)": Qactual,
+
+                "Source resistance (ohm)": Rs,
+                "Source reactance (ohm)": Xs,
+
+                "Source inductance (uH)": Ls*1e6,
+                "Capacitance per phase (uF)": C*1e6,
+                "Reactor inductance (mH)": Ld*1000,
+
+                "Capacitive reactance (ohm)": Xc,
+                "Reactor reactance (ohm)": Xl,
+
+                "Source-bank LC resonance (Hz)": fr,
+                "Bank series tuning (Hz)": ft,
+
+                "Minimum LC resonance (Hz)": fr_min,
+                "Maximum LC resonance (Hz)": fr_max,
+
+                "Voltage THD (%)": THDv,
+                "VFD current THD (%)": THDi,
+                "PCC current TDD (%)": ieee["TDD"],
+
+                "Peak phase voltage (V)": Vpeak,
+
+                "Capacitor RMS current (A)": Icap_rms,
+
+                "Equivalent capacitor voltage (V)":
+                    Vcap_rms*np.sqrt(3),
+
+                "Bank losses per phase (W)": Ploss,
+
+                "Final modeled temperature (C)":
+                    temperature[-1],
+
+                "Source bolted fault current (kA)":
+                    Isc/1000,
+
+                "PCC Isc/IL ratio": ieee["ratio"],
+
+                "Illustrative breaking point (%)":
+                    break_percent
+            }
+
+            last_harmonics = pd.DataFrame({
+
+                "Harmonic": H,
+
+                "Frequency (Hz)": H*f,
+
+                "VFD current (A)": Ih,
+
+                "Bus impedance (ohm)": np.abs(Zh),
+
+                "Harmonic voltage (V)": Vh,
+
+                "PCC harmonic current (A)": Ipcc,
+
+                "Bank harmonic current (A)":
+                    np.abs(Icap_h),
+
+                "Voltage distortion (%)":
+                    ieee["Vpercent"],
+
+                "Current distortion (%)":
+                    ieee["Ipercent"]
+            })
+
+            last_scan = pd.DataFrame({
+
+                "Frequency (Hz)": scan_f,
+
+                "Impedance (ohm)": Zscan,
+
+                "Baseline impedance (ohm)": Zbase
+            })
+
+            last_event = {
+
+                "breaking_point": break_percent,
+
+                "stress": stress_value,
+
+                "initial_health": initial_health.value,
+
+                "deterioration": deterioration.value
+            }
+
+            # --------------------------------------------
+            # Main dashboard
+            # --------------------------------------------
+
+            display(widgets.HTML(f"""
+
+            <div style="
+                background:#14283d;
+                color:white;
+                padding:22px;
+                border-radius:10px;
+            ">
+
+            <h1>SIMULATION RESULTS V3.2</h1>
+
+            <h2 style="color:{color}">
+                {overall}
+            </h2>
+
+            <h3>System: {V:.1f} V / {f:.1f} Hz</h3>
+
+            <h3>Bank: {Qbank:.2f} kVAR</h3>
+
+            <h3>Voltage THD: {THDv:.3f}%</h3>
+
+            <h3>Current TDD: {ieee["TDD"]:.3f}%</h3>
+
+            <h3>
+                Capacitor current:
+                {Icap_rms:.2f} A
+            </h3>
+
+            <h3>
+                Peak phase voltage:
+                {Vpeak:.2f} V
+            </h3>
+
+            <h3>
+                Modeled temperature:
+                {temperature[-1]:.2f} C
+            </h3>
+
+            <p>
+                IEEE screening:
+                {passed} passed /
+                {failed} failed /
+                {unknown} not assessed
+            </p>
+
+            <p>
+                Formal compliance:
+                NOT DETERMINED
+            </p>
+
+            </div>
+            """))
+
+            if not pcc_confirmed.value:
+
+                print(
+                    "WARNING: Modeled bus is not "
+                    "confirmed as actual PCC."
+                )
+
+            if use_model_isc.value:
+
+                print(
+                    "WARNING: Source-only modeled "
+                    "fault current is used."
+                )
+
+            print(
+                "IEEE screening assumes entered "
+                "harmonic spectrum is representative."
+            )
+
+            if connected:
+
+                print(
+                    "Capacitor voltage rating:",
+                    status(
+                        Vcap_rms*np.sqrt(3),
+                        bank_voltage.value
+                    )
+                )
+
+                print(
+                    "Temperature screening:",
+                    status(
+                        temperature[-1],
+                        temperature_limit.value
+                    )
+                )
+
+            if break_index is not None:
+
+                print(
+                    "Illustrative insulation threshold "
+                    f"crossed at {break_percent:.2f}%."
+                )
+
+            else:
+
+                print(
+                    "Illustrative insulation threshold "
+                    "not crossed."
+                )
+
+            display(pd.DataFrame(
+
+                list(last_results.items()),
+
+                columns=[
+                    "Parameter",
+                    "Calculated value"
+                ]
+
+            ).round(4))
+
+            # --------------------------------------------
+            # IEEE color-coded table
+            # --------------------------------------------
+
+            def style_status(value):
+
+                colors = {
+                    "PASS": "#166534",
+                    "FAIL": "#991b1b",
+                    "NOT ASSESSED": "#92400e"
+                }
+
+                return (
+                    "background-color:"
+                    + colors.get(value, "#334155")
+                    + ";color:white;font-weight:bold;"
+                )
+
+            # Display totals, active harmonic orders
+            # and standards not assessed.
+
+            active_orders = H[
+                (Ih > 0) | (Vh > 0)
+            ]
+
+            visible_names = [
+                "Voltage THD",
+                "Current TDD"
+            ]
+
+            for h in active_orders:
+
+                visible_names.extend([
+                    f"H{h} voltage",
+                    f"H{h} PCC current"
+                ])
+
+            table_view = last_ieee[
+
+                last_ieee["Parameter"].isin(
+                    visible_names
+                )
+
+                | (
+                    last_ieee["Standard"] !=
+                    "IEEE 519-2022"
+                )
+            ]
+
+            styled = table_view.style.format({
+
+                "Calculated (%)": "{:.4f}",
+                "Limit (%)": "{:.3f}"
+
+            }, na_rep="N/A")
+
+            if hasattr(styled, "map"):
+
+                styled = styled.map(
+                    style_status,
+                    subset=["Status"]
+                )
+
+            else:
+
+                styled = styled.applymap(
+                    style_status,
+                    subset=["Status"]
+                )
+
+            display(styled)
+
+            # ============================================
+            # GRAPH 1: FREQUENCY IMPEDANCE SCAN
+            # ============================================
+
+            fig = go.Figure()
+
+            fig.add_trace(go.Scatter(
+
+                x=scan_f,
+                y=Zscan,
+
+                name="Selected configuration",
+
+                line=dict(
+                    color="#00d4ff",
+                    width=2.5
+                ),
+
+                customdata=scan_f/f,
+
+                hovertemplate=(
+                    "Frequency: %{x:.3f} Hz<br>"
+                    "Impedance: %{y:.5f} ohm<br>"
+                    "Order: %{customdata:.3f}"
+                    "<extra></extra>"
+                )
+            ))
+
+            fig.add_trace(go.Scatter(
+
+                x=scan_f,
+                y=Zbase,
+
+                name="Without capacitor bank",
+
+                line=dict(
+                    color="gray",
+                    dash="dash"
+                )
+            ))
+
+            for h in active_orders:
+
+                fig.add_vline(
+
+                    x=h*f,
+
+                    line_color="orange",
+
+                    line_dash="dot",
+
+                    annotation_text=f"H{h}"
+                )
+
+            if len(peaks):
+
+                fig.add_trace(go.Scatter(
+
+                    x=scan_f[peaks],
+                    y=Zscan[peaks],
+
+                    mode="markers",
+
+                    marker=dict(
+                        color="red",
+                        size=12,
+                        symbol="diamond"
+                    ),
+
+                    name="Resonance peaks"
+                ))
+
+                print("\nLocal impedance peaks:")
+
+                for i in peaks:
+
+                    print(
+                        f"{scan_f[i]:.3f} Hz | "
+                        f"H{scan_f[i]/f:.3f} | "
+                        f"{Zscan[i]:.5f} ohm"
+                    )
+
+            graph_style(
+
+                fig,
+
+                "01 - Frequency Impedance Scan",
+
+                "Frequency (Hz)",
+
+                "Impedance (ohm)"
+            )
+
+            fig.update_xaxes(
+                range=[0, 20*f]
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 2: HARMONIC AMPLIFICATION
+            # ============================================
+
+            fig = go.Figure()
+
+            fig.add_trace(go.Scatter(
+
+                x=scan_f,
+
+                y=Zscan/Zbase,
+
+                name="Impedance amplification",
+
+                line=dict(
+                    color="orange",
+                    width=2
+                ),
+
+                hovertemplate=(
+                    "Frequency: %{x:.3f} Hz<br>"
+                    "Amplification: %{y:.3f} times"
+                    "<extra></extra>"
+                )
+            ))
+
+            fig.add_hline(
+                y=1,
+                line_dash="dash",
+                line_color="gray"
+            )
+
+            graph_style(
+
+                fig,
+
+                "02 - Harmonic Amplification Factor",
+
+                "Frequency (Hz)",
+
+                "Amplification (times)"
+            )
+
+            fig.update_xaxes(
+                range=[0, 20*f]
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 3: VOLTAGE WAVEFORM ANIMATION
+            # ============================================
+
+            animated_curve(
+
+                t*1000,
+
+                voltage_wave,
+
+                "03 - Animated Bus Voltage",
+
+                "Time (ms)",
+
+                "Voltage (V)",
+
+                reference=normal_wave,
+
+                reference_name="Fundamental"
+            )
+
+            # ============================================
+            # GRAPH 4: CAPACITOR CURRENT ANIMATION
+            # ============================================
+
+            animated_curve(
+
+                t*1000,
+
+                capacitor_wave,
+
+                "04 - Animated Capacitor Current",
+
+                "Time (ms)",
+
+                "Current (A)",
+
+                color="#00ffbb"
+            )
+
+            # ============================================
+            # GRAPH 5: THERMAL RESPONSE
+            # ============================================
+
+            animated_curve(
+
+                tt/60,
+
+                temperature,
+
+                "05 - Estimated Thermal Response",
+
+                "Time (minutes)",
+
+                "Temperature (C)",
+
+                color="orange",
+
+                threshold=temperature_limit.value
+            )
+
+            # ============================================
+            # GRAPH 6: INSULATION BREAKING POINT
+            # ============================================
+
+            animated_curve(
+
+                u*100,
+
+                withstand,
+
+                "06 - Illustrative Insulation Breakdown",
+
+                "Normalized deterioration period (%)",
+
+                "Withstand (p.u.)",
+
+                color="#00ffbb",
+
+                reference=stress,
+
+                reference_name="Electrical stress",
+
+                crossing=break_index
+            )
+
+            # ============================================
+            # GRAPH 7: IEEE VOLTAGE HARMONICS
+            # ============================================
+
+            fig = go.Figure()
+
+            fig.add_trace(go.Bar(
+
+                x=H,
+
+                y=ieee["Vpercent"],
+
+                name="Calculated voltage harmonics",
+
+                marker_color=[
+
+                    "#16a34a"
+                    if x <= ieee["Vlimit"]
+                    else "#dc2626"
+
+                    for x in ieee["Vpercent"]
+                ],
+
+                customdata=Vh,
+
+                hovertemplate=(
+                    "H%{x}<br>"
+                    "Voltage: %{customdata:.4f} V<br>"
+                    "Distortion: %{y:.4f}%"
+                    "<extra></extra>"
+                )
+            ))
+
+            fig.add_hline(
+
+                y=ieee["Vlimit"],
+
+                line_color="yellow",
+
+                line_dash="dash",
+
+                annotation_text="IEEE 519 limit"
+            )
+
+            graph_style(
+
+                fig,
+
+                "07 - IEEE 519 Voltage Harmonics",
+
+                "Harmonic order",
+
+                "Voltage distortion (%)"
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 8: IEEE CURRENT HARMONICS
+            # ============================================
+
+            fig = go.Figure()
+
+            fig.add_trace(go.Bar(
+
+                x=H,
+
+                y=ieee["Ipercent"],
+
+                name="PCC harmonic current",
+
+                marker_color=[
+
+                    "#64748b"
+                    if not np.isfinite(limit)
+                    else "#16a34a"
+                    if value <= limit
+                    else "#dc2626"
+
+                    for value, limit in zip(
+                        ieee["Ipercent"],
+                        ieee["Ilimits"]
+                    )
+                ],
+
+                customdata=Ipcc,
+
+                hovertemplate=(
+                    "H%{x}<br>"
+                    "PCC current: %{customdata:.4f} A<br>"
+                    "Distortion: %{y:.4f}%"
+                    "<extra></extra>"
+                )
+            ))
+
+            fig.add_trace(go.Scatter(
+
+                x=H,
+
+                y=ieee["Ilimits"],
+
+                mode="lines+markers",
+
+                name="IEEE 519 limit",
+
+                line=dict(
+                    color="yellow",
+                    dash="dash",
+                    shape="hv"
+                )
+            ))
+
+            graph_style(
+
+                fig,
+
+                "08 - IEEE 519 Current Harmonics",
+
+                "Harmonic order",
+
+                "Percentage of IL"
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 9: IEEE THD AND TDD
+            # ============================================
+
+            fig = go.Figure()
+
+            values = [
+                THDv,
+                ieee["TDD"]
+            ]
+
+            limits = [
+                ieee["THDlimit"],
+                ieee["TDDlimit"]
+            ]
+
+            fig.add_trace(go.Bar(
+
+                x=["Voltage THD", "Current TDD"],
+
+                y=values,
+
+                name="Calculated",
+
+                marker_color=[
+
+                    "#64748b"
+                    if not np.isfinite(l)
+                    else "#16a34a"
+                    if v <= l
+                    else "#dc2626"
+
+                    for v, l in zip(values, limits)
+                ],
+
+                text=[
+                    f"{v:.3f}%"
+                    for v in values
+                ],
+
+                textposition="outside"
+            ))
+
+            fig.add_trace(go.Bar(
+
+                x=["Voltage THD", "Current TDD"],
+
+                y=limits,
+
+                name="IEEE limit",
+
+                marker_color="orange",
+
+                text=[
+                    f"{v:.2f}%"
+                    for v in limits
+                ],
+
+                textposition="outside"
+            ))
+
+            graph_style(
+
+                fig,
+
+                "09 - IEEE 519 Total Distortion",
+
+                "Parameter",
+
+                "Distortion (%)"
+            )
+
+            fig.update_layout(
+                barmode="group"
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 10: CAPACITOR HARMONIC CURRENT
+            # ============================================
+
+            fig = go.Figure(go.Bar(
+
+                x=H,
+
+                y=np.abs(Icap_h),
+
+                marker_color="#00ffbb",
+
+                hovertemplate=(
+                    "H%{x}<br>"
+                    "Current: %{y:.4f} A RMS"
+                    "<extra></extra>"
+                )
+            ))
+
+            graph_style(
+
+                fig,
+
+                "10 - Capacitor Harmonic Currents",
+
+                "Harmonic order",
+
+                "Current (A RMS)"
+            )
+
+            show_graph(fig)
+
+            # ============================================
+            # GRAPH 11: RESONANCE UNCERTAINTY
+            # ============================================
+
+            if np.isfinite(fr):
+
+                fig = go.Figure(go.Scatter(
+
+                    x=[fr],
+
+                    y=[0],
+
+                    mode="markers",
+
+                    marker=dict(
+                        color="#00d4ff",
+                        size=15
+                    ),
+
+                    error_x=dict(
+
+                        type="data",
+
+                        symmetric=False,
+
+                        array=[fr_max-fr],
+
+                        arrayminus=[fr-fr_min],
+
+                        color="orange",
+
+                        thickness=3,
+
+                        width=10
+                    ),
+
+                    customdata=[
+                        [fr_min, fr_max]
+                    ],
+
+                    hovertemplate=(
+                        "Nominal: %{x:.3f} Hz<br>"
+                        "Minimum: %{customdata[0]:.3f} Hz<br>"
+                        "Maximum: %{customdata[1]:.3f} Hz"
+                        "<extra></extra>"
+                    )
+                ))
+
+                graph_style(
+
+                    fig,
+
+                    "11 - LC Resonance Tolerance Range",
+
+                    "Frequency (Hz)",
+
+                    ""
+                )
+
+                fig.update_yaxes(
+                    visible=False
+                )
+
+                fig.update_layout(
+                    height=300
+                )
+
+                show_graph(fig)
+
+            print(
+                "\nSimulation completed successfully."
+            )
+
+            print(
+                "Use ANIMATE ARC EVENT for the "
+                "conceptual insulation event sequence."
+            )
+
+        except Exception as error:
+
+            last_results = {}
+            last_harmonics = None
+            last_scan = None
+            last_ieee = None
+            last_event = None
+
+            print(
+                "Simulation error:",
+                type(error).__name__,
+                str(error)
+            )
+
+# ============================================================
+# 21. CONCEPTUAL ARC FLASH ANIMATION
+# ============================================================
+
+def animate_arc(button=None):
+
+    with arc_output:
+
+        clear_output(wait=True)
+
+        if last_event is None:
+
+            print("Run simulation first.")
+
+            return
+
+        bp = last_event["breaking_point"]
+
+        has_crossing = np.isfinite(bp)
+
+        def scene(progress):
+
+            # Normalized educational timeline.
+            # Not physical fault time.
+
+            if not has_crossing:
+
+                stage = 1
+
+            elif progress < bp:
+
+                stage = 0 if progress < bp/2 else 1
+
+            elif progress < bp+5:
+
+                stage = 2
+
+            elif progress < bp+15:
+
+                stage = 3
+
+            else:
+
+                stage = 4
+
+            names = [
+                "NORMAL OPERATION",
+                "INSULATION DETERIORATION",
+                "ILLUSTRATIVE BREAKDOWN",
+                "CONCEPTUAL ARC FLASH",
+                "CONCEPTUAL ISOLATION"
+            ]
+
+            shapes = [
+
+                dict(
+                    type="rect",
+                    x0=0.3, x1=9.7,
+                    y0=0.3, y1=5.7,
+                    fillcolor="#182533",
+                    line=dict(
+                        color="#64748b",
+                        width=3
+                    ),
+                    layer="below"
+                )
+            ]
+
+            for x in [2, 5, 8]:
+
+                insulation_color = "#64748b"
+
+                if stage == 1:
+                    insulation_color = "#a16207"
+
+                if stage == 2 and x == 5:
+                    insulation_color = "#991b1b"
+
+                shapes.append(dict(
+
+                    type="rect",
+
+                    x0=x-0.42,
+                    x1=x+0.42,
+
+                    y0=1,
+                    y1=5,
+
+                    fillcolor=insulation_color,
+
+                    line=dict(width=0)
+                ))
+
+                shapes.append(dict(
+
+                    type="rect",
+
+                    x0=x-0.18,
+                    x1=x+0.18,
+
+                    y0=1.2,
+                    y1=4.8,
+
+                    fillcolor="#b87333",
+
+                    line=dict(width=0)
+                ))
+
+            if stage == 3:
+
+                for radius, opacity in [
+
+                    (2.2, 0.08),
+                    (1.6, 0.15),
+                    (1.0, 0.25),
+                    (0.6, 0.40)
+                ]:
+
+                    shapes.append(dict(
+
+                        type="circle",
+
+                        x0=5-radius,
+                        x1=5+radius,
+
+                        y0=3-radius,
+                        y1=3+radius,
+
+                        fillcolor="orange",
+
+                        opacity=opacity,
+
+                        line=dict(width=0)
+                    ))
+
+                xarc = np.linspace(2, 8, 40)
+
+                yarc = (
+                    3+0.3*np.sin(
+                        np.linspace(
+                            0, 14*np.pi, 40
+                        )+progress
+                    )
+                )
+
+            else:
+
+                xarc = []
+                yarc = []
+
+            mx = [5] if stage == 2 else []
+            my = [3] if stage == 2 else []
+
+            data = [
+
+                go.Scatter(
+
+                    x=xarc,
+                    y=yarc,
+
+                    mode="lines",
+
+                    line=dict(
+                        color="orange",
+                        width=14
+                    ),
+
+                    hoverinfo="skip"
+                ),
+
+                go.Scatter(
+
+                    x=xarc,
+                    y=yarc,
+
+                    mode="lines",
+
+                    line=dict(
+                        color="white",
+                        width=4
+                    ),
+
+                    hoverinfo="skip"
+                ),
+
+                go.Scatter(
+
+                    x=mx,
+                    y=my,
+
+                    mode="markers",
+
+                    marker=dict(
+                        color="red",
+                        size=30,
+                        symbol="x"
+                    ),
+
+                    hoverinfo="skip"
+                ),
+
+                go.Scatter(
+
+                    x=[2, 5, 8],
+
+                    y=[0.65]*3,
+
+                    mode="text",
+
+                    text=["L1", "L2", "L3"],
+
+                    textfont=dict(
+                        color="white",
+                        size=15
+                    ),
+
+                    hoverinfo="skip"
+                ),
+
+                go.Scatter(
+
+                    x=[5],
+
+                    y=[5.35],
+
+                    mode="text",
+
+                    text=[names[stage]],
+
+                    textfont=dict(
+                        color="yellow"
+                        if stage == 3 else "white",
+                        size=17
+                    ),
+
+                    hoverinfo="skip"
+                )
+            ]
+
+            return data, shapes
+
+        data, shapes = scene(0)
+
+        fig = go.Figure(data=data)
+
+        end = (
+            max(100, bp+20)
+            if has_crossing else 100
+        )
+
+        positions = np.linspace(
+            0, end, 100
+        )
+
+        if has_crossing:
+
+            positions = np.unique(
+                np.append(
+                    positions,
+                    [bp, bp+5, bp+15]
+                )
+            )
+
+        frames = []
+
+        for i in positions:
+
+            d, s = scene(i)
+
+            frames.append(go.Frame(
+
+                name=f"{i:.2f}",
+
+                data=d,
+
+                layout=go.Layout(
+                    shapes=s
+                )
+            ))
+
+        fig.update_layout(
+
+            title="12 - Conceptual Insulation and Arc Event",
+
+            template="plotly_dark",
+
+            height=560,
+
+            shapes=shapes,
+
+            showlegend=False,
+
+            xaxis=dict(
+                range=[0, 10],
+                visible=False,
+                fixedrange=True
+            ),
+
+            yaxis=dict(
+                range=[0, 6],
+                visible=False,
+                fixedrange=True,
+                scaleanchor="x"
+            )
+        )
+
+        add_animation(fig, frames)
+
+        show_graph(fig)
+
+        if has_crossing:
+
+            print(
+                f"Illustrative threshold: {bp:.2f}%"
+            )
+
+            print(
+                "The conceptual arc sequence is "
+                "displayed after the assumed threshold."
+            )
+
+        else:
+
+            print(
+                "No threshold crossing. "
+                "No arc event displayed."
+            )
+
+        print(
+            "Animation positions are not physical time."
+        )
+
+        print(
+            "No actual arcing current or incident "
+            "energy is calculated."
+        )
+
+# ============================================================
+# 22. CSV EXPORT
+# ============================================================
+
+def export_results(button=None):
+
+    with export_output:
+
+        clear_output(wait=True)
+
+        if not last_results:
+
+            print("Run simulation first.")
+
+            return
+
+        pd.DataFrame(
+
+            list(last_results.items()),
+
+            columns=[
+                "Parameter",
+                "Calculated value"
+            ]
+
+        ).to_csv(
+
+            "Electrical_Results_V32.csv",
+
+            index=False
+        )
+
+        last_harmonics.to_csv(
+
+            "Harmonic_Spectrum_V32.csv",
+
+            index=False
+        )
+
+        last_scan.to_csv(
+
+            "Frequency_Scan_V32.csv",
+
+            index=False
+        )
+
+        last_ieee.to_csv(
+
+            "IEEE_Assessment_V32.csv",
+
+            index=False
+        )
+
+        print("Export completed successfully.")
+
+        print("Electrical_Results_V32.csv")
+
+        print("Harmonic_Spectrum_V32.csv")
+
+        print("Frequency_Scan_V32.csv")
+
+        print("IEEE_Assessment_V32.csv")
+
+# ============================================================
+# 23. BUILD GUI TABS
+# ============================================================
+
+tabs = widgets.Tab(children=[
+
+    section("Electrical Supply", [
+
+        voltage,
+        frequency,
+        utility_mva,
+        utility_xr
+    ]),
+
+    section("Transformer", [
+
+        transformer_kva,
+        transformer_z,
+        transformer_xr
+    ]),
+
+    section("Cable", [
+
+        cable_length,
+        cable_r,
+        cable_x,
+        cable_parallel
+    ]),
+
+    section("Induction Motor", [
+
+        motor_on,
+        motor_kw,
+        motor_pf,
+        motor_eff,
+        motor_loading,
+        motor_r,
+        motor_x
+    ]),
+
+    section("Variable Frequency Drive", [
+
+        vfd_on,
+        vfd_kw,
+        vfd_eff,
+        vfd_pf,
+        vfd_loading
+    ]),
+
+    section("Harmonic Spectrum H2-H50", [
+
+        widgets.HTML(
+            "<p>Enter each row as:<br>"
+            "Harmonic order, RMS current (A), "
+            "phase angle (degrees)</p>"
+        ),
+
+        harmonic_data
+    ]),
+
+    section("Capacitor Bank", [
+
+        bank_on,
+        bank_kvar,
+        bank_voltage,
+        detuning,
+        bank_steps,
+        active_steps,
+        bank_r
+    ]),
+
+    section("Thermal and Insulation", [
+
+        ambient,
+        thermal_r,
+        thermal_c,
+        thermal_minutes,
+        temperature_limit,
+        initial_stress,
+        initial_health,
+        deterioration
+    ]),
+
+    section("Component Uncertainty", [
+
+        source_tol,
+        capacitor_tol,
+        reactor_tol
+    ]),
+
+    section("IEEE 519 Assessment", [
+
+        pcc_confirmed,
+        demand_current,
+        use_model_isc,
+        actual_isc,
+
+        widgets.HTML(
+            "<p>Formal compliance requires "
+            "verified PCC data and applicable "
+            "measurement statistics.</p>"
+        )
+    ]),
+
+    section("Animation Settings", [
+
+        animation_speed,
+
+        widgets.HTML(
+            "<p>Use Play, Pause and Restart "
+            "below each animated graph.</p>"
+        )
+    ])
+])
+
+tab_names = [
+
+    "Supply",
+    "Transformer",
+    "Cable",
+    "Motor",
+    "VFD",
+    "Harmonics",
+    "Capacitor",
+    "Insulation",
+    "Uncertainty",
+    "IEEE",
+    "Animation"
+]
+
+for i, name in enumerate(tab_names):
+
+    tabs.set_title(i, name)
+
+# ============================================================
+# 24. REGISTER CALLBACKS
+# All variables and functions are now defined.
+# ============================================================
+
+load_button.on_click(load_scenario)
+
+run_button.on_click(simulate)
+
+arc_button.on_click(animate_arc)
+
+export_button.on_click(export_results)
+
+# ============================================================
+# 25. LAUNCH APPLICATION
+# ============================================================
+
+header = widgets.HTML("""
+
+<div style="
+    background:linear-gradient(
+        120deg,#102438,#164e63
+    );
+    color:white;
+    padding:25px;
+    border-radius:10px;
+">
+
+<h1>ELECTRICAL RESONANCE SIMULATOR V3.2</h1>
+
+<h3>Standalone Interactive Engineering Application</h3>
+
+<p>
+400 V / 60 Hz |
+Harmonic Resonance |
+Motor |
+VFD |
+Capacitor Bank
+</p>
+
+<p>
+IEEE 519-2022 |
+Interactive Cursor |
+Animation |
+Insulation Screening
+</p>
+
+<p>
+Select a scenario or enter actual equipment
+characteristics, then click RUN SIMULATION.
+</p>
+
+</div>
+""")
+
+display(widgets.VBox([
+
+    header,
+
+    scenario,
+
+    load_button,
+
+    scenario_description,
+
+    tabs,
+
+    widgets.HBox([
+
+        run_button,
+        arc_button,
+        export_button
+
+    ], layout=widgets.Layout(
+        flex_flow="row wrap"
+    )),
+
+    export_output,
+
+    output,
+
+    arc_output
+]))
+
+# Load default scenario and calculate.
+
+load_scenario()
+
+simulate()
+
+# ============================================================
+# END OF COMPLETE STANDALONE VERSION 3.2
+# ============================================================
